@@ -190,6 +190,12 @@ class ReplayCaptureOutcome:
     ended_at: datetime
 
 
+def _window_samples(window_s: float, sample_rate: int) -> int:
+    """Samples in a ``window_s`` window, rounded so float error in
+    ``window_s * sample_rate`` (117.893 s x 48 kHz) neither drops nor adds one."""
+    return max(1, round(window_s * sample_rate))
+
+
 def _rms(samples: np.ndarray) -> float:
     if samples.size == 0:
         return 0.0
@@ -467,8 +473,14 @@ def run_replay_capture(
                     reason=f"got {frame.sample_rate}Hz, expected {expected_sample_rate}Hz",
                 )
             if _rms(frame.samples) >= rms_threshold:
+                window_samples = _window_samples(window_len, frame.sample_rate)
+                # Room for the window plus the read that crosses it: the ring
+                # must not evict here, or its total hovers just under a window
+                # that the read size does not divide and the loop never ends
+                # (a live run hung on its first track, 2026-12-04).
                 sink = RingBufferSink(
-                    max_seconds=window_len,
+                    max_seconds=window_len
+                    + max(poll_interval_s, frame.samples.shape[0] / frame.sample_rate),
                     sample_rate=frame.sample_rate,
                     channels=frame.samples.shape[1],
                 )
@@ -480,7 +492,7 @@ def run_replay_capture(
             _pause()
             return _finish("silent", reason="no signal above threshold before max wait")
 
-        while sink.duration_s < window_len:
+        while sink.total_samples < window_samples:
             if (stop := _interrupted()) is not None:
                 return _finish(stop, reason=_STOP_REASON if stop == "stopped" else _YIELD_REASON)
             frame = capture.read(poll_interval_s)
@@ -503,11 +515,11 @@ def run_replay_capture(
             logger.exception("capture.stop() failed in the capture's finally")
         _release_keep_awake(keep_awake)
 
-    pcm = sink.read_all()
-    if sink.duration_s + 1e-9 < window_len:
+    if sink.total_samples < window_samples:
         return _finish(
             "short", reason=f"captured {sink.duration_s:.2f}s < window {window_len:.2f}s"
         )
+    pcm = sink.read_all()[:window_samples]  # the read that crossed the window overshoots
     if _rms(pcm) < rms_threshold:
         return _finish("silent", reason=f"rms below threshold {rms_threshold}")
 
