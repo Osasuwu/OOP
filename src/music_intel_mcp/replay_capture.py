@@ -112,7 +112,7 @@ logger = logging.getLogger(__name__)
 RMS_SILENCE_THRESHOLD = 0.01
 DEFAULT_REPLAY_WINDOW_S = 120.0
 SILENCE_POLL_INTERVAL_S = 0.5
-MAX_SILENCE_WAIT_S = 10.0
+MAX_SILENCE_WAIT_S = 20.0  # #275: 11.3 s start observed live; a cold tab start is slower still
 
 ReplayOutcome = Literal[
     "ok",
