@@ -266,6 +266,7 @@ def test_the_ledger_gets_one_entry_per_play_attempt(tmp_path):
         capture_route="per_app_output",
         account="replay-acct-1",
         ledger_path=replay_ledger_path(store),
+        requeue_limit=0,  # a play_failed is requeued once since #281; one attempt here
         **_models(),
         **_fast(),
     )

@@ -302,7 +302,7 @@ RUN_TRACK_ID = "__run__"
 RunStopReason = Literal["silent_streak", "failure_streak", "control_stop", "queue_empty"]
 
 _FAILURE_OUTCOMES = frozenset({"play_failed", "sample_rate_mismatch", "error", "short"})
-_REQUEUED_OUTCOMES = frozenset({"silent", "short", "error"})
+_REQUEUED_OUTCOMES = frozenset({"silent", "short", "error", "play_failed"})
 
 
 def _require_account(ledger_path: Path | None, account: str | None) -> None:
@@ -593,11 +593,12 @@ def process_replay_queue(
 ) -> list[ReplayCaptureOutcome]:
     """Drive ``queue`` (mutable, drained in place -- mirrors the CLI's
     existing ``_cmd_automated_playback`` requeue-via-append idiom) through
-    :func:`run_replay_capture`, re-queuing a ``silent``/``short``/``error``
-    track up to ``requeue_limit`` times (AC3; ``error`` spends a requeue,
-    Пётр 16.11). A ``yielded`` track goes to the back of the queue and
-    journals ``requeued`` (reason ``yielded``) without spending its requeue
-    (#276); a ``stopped`` one is not requeued.
+    :func:`run_replay_capture`, re-queuing a ``silent``/``short``/``error``/
+    ``play_failed`` track up to ``requeue_limit`` times (AC3; ``error`` spends
+    a requeue, Пётр 16.11; ``play_failed`` since #281, so a 404 from a stale
+    device gets one more try after the driver re-resolves it). A ``yielded``
+    track goes to the back of the queue and journals ``requeued`` (reason
+    ``yielded``) without spending its requeue (#276); a ``stopped`` one is not requeued.
 
     Run control (#279): ``control_source`` is wrapped in one
     :class:`~music_intel_mcp.replay_control.RunControl`, polled before each
