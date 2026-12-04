@@ -296,16 +296,22 @@ def _exe_stem(pid: int) -> str:  # pragma: no cover - Windows only
         return ""
 
 
-def _sessions(device):  # pragma: no cover - Windows only
-    from ctypes import POINTER, cast
+def _activate(device, interface):  # pragma: no cover - Windows only
+    """``IMMDevice::Activate`` as ``interface``, holding its own reference.
 
+    ``QueryInterface``, never ``ctypes.cast``: a cast wraps the same COM
+    reference in a second Python owner, both release it when collected, and
+    each guard poll over-released the interface until it was freed under the
+    reader (an access violation in ``_ctypes.pyd`` mid-run)."""
     from comtypes import CLSCTX_ALL
+
+    return device.Activate(interface._iid_, CLSCTX_ALL, None).QueryInterface(interface)
+
+
+def _sessions(device):  # pragma: no cover - Windows only
     from pycaw.api.audiopolicy import IAudioSessionControl2, IAudioSessionManager2
 
-    mgr = cast(
-        device.Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None),
-        POINTER(IAudioSessionManager2),
-    )
+    mgr = _activate(device, IAudioSessionManager2)
     enum = mgr.GetSessionEnumerator()
     for i in range(enum.GetCount()):
         ctl = enum.GetSession(i)
@@ -313,17 +319,12 @@ def _sessions(device):  # pragma: no cover - Windows only
 
 
 def read_default_endpoint() -> EndpointView:  # pragma: no cover - Windows only
-    from ctypes import POINTER, cast
-
-    from comtypes import CLSCTX_ALL
     from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume, ISimpleAudioVolume
 
     device = AudioUtilities.GetDeviceEnumerator().GetDefaultAudioEndpoint(
         0, 1
     )  # eRender, eMultimedia
-    volume = cast(
-        device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None), POINTER(IAudioEndpointVolume)
-    )
+    volume = _activate(device, IAudioEndpointVolume)
     sessions = tuple(
         AudioSessionView(
             stem=_exe_stem(c2.GetProcessId()),
