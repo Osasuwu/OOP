@@ -1115,8 +1115,10 @@ def _cmd_replay_queue(args: argparse.Namespace) -> int:
 
 # Journal outcomes that are bookkeeping, not capture attempts: a requeue line
 # repeats an attempt already counted, and the per-run `__run__` line (#279)
-# records why a run ended.
-_NOT_ATTEMPTS = ("requeued", "run_stopped")
+# records why a run ended. A `yielded` attempt (#269 L7) gave way to organic
+# listening and is replayed from the back of the queue, so the replay is the
+# attempt; counting the yield too would inflate the weekly denominator.
+_NOT_ATTEMPTS = ("requeued", "run_stopped", "yielded")
 
 
 def _cmd_replay_journal_summary(args: argparse.Namespace) -> int:
