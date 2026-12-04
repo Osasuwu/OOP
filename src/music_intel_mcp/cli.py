@@ -1320,15 +1320,18 @@ def _cmd_replay_capture_spotify(args: argparse.Namespace) -> int:
         except psutil.Error:
             return None
 
-    try:
-        browser_pid = find_browser_root_pid(
-            args.browser_exe,
-            psutil.process_iter(["pid", "name", "ppid"]),
-            parent_name=parent_name,
-        )
-    except LookupError as exc:
-        print(f"replay-capture-spotify: {exc} — open the replay browser first")
-        return 3
+    if args.browser_pid is not None:
+        browser_pid = args.browser_pid
+    else:
+        try:
+            browser_pid = find_browser_root_pid(
+                args.browser_exe,
+                psutil.process_iter(["pid", "name", "ppid"]),
+                parent_name=parent_name,
+            )
+        except LookupError as exc:
+            print(f"replay-capture-spotify: {exc}")
+            return 3
 
     from .capture import WasapiProcessLoopbackCapture
     from .inference import DiscogsEffnetOnnxModel, MtgJamendoClassifier
@@ -2175,6 +2178,14 @@ def build_parser() -> argparse.ArgumentParser:
         default="chrome.exe",
         help="executable of the replay browser, whose root process is captured "
         "(default: chrome.exe); must not be a browser the participant listens in",
+    )
+    p_replay_capture_spotify.add_argument(
+        "--browser-pid",
+        dest="browser_pid",
+        type=int,
+        default=None,
+        help="root pid of the replay browser to capture, when several instances "
+        "of --browser-exe run (overrides the lookup)",
     )
     p_replay_capture_spotify.add_argument(
         "--browser-app-id",

@@ -25,7 +25,6 @@ from music_intel_mcp.inference import ClassifierResult, InMemoryClassifier, InMe
 from music_intel_mcp.models import TrackRef
 from music_intel_mcp.replay_capture import replay_journal_path, replay_ledger_path
 from music_intel_mcp.replay_spotify import (
-    REPLAY_CAPTURE_SCOPE,
     AccountMismatchError,
     ConsentMissingError,
     SpotifyReplayDriver,
@@ -50,9 +49,11 @@ class _Client:
         self.reject = dict(reject or {})
         self.calls: list[tuple] = []
         self.device_found = True
+        self.device_id = "dev-1"
+        self.resolve_error: Exception | None = None
 
-    def account_is_busy(self) -> bool:
-        self.calls.append(("busy?",))
+    def account_is_busy(self, *, ignore_device_id: str | None = None) -> bool:
+        self.calls.append(("busy?", ignore_device_id))
         return self.busy
 
     def play(self, track_id: str) -> None:
@@ -66,6 +67,8 @@ class _Client:
 
     def resolve_device_id(self, device_name: str) -> str:
         self.calls.append(("resolve", device_name))
+        if self.resolve_error is not None:
+            raise self.resolve_error
         if not self.device_found:
             raise DeviceNotFoundError(device_name)
         return "dev-1"
@@ -88,9 +91,18 @@ def _t(sid: str | None, name: str = "Song") -> TrackRef:
 
 
 def _run(
-    store, queue, *, client, has_consent=lambda: True, account="replay-bot", me="replay-bot", **kw
+    store,
+    queue,
+    *,
+    client,
+    has_consent=lambda: True,
+    account="replay-bot",
+    me="replay-bot",
+    fetched: list[bool] | None = None,
+    capture=None,
+    **kw,
 ):
-    fetched: list[bool] = []
+    fetched = [] if fetched is None else fetched
 
     def fetch_account_id() -> str:
         fetched.append(True)
@@ -103,7 +115,7 @@ def _run(
         has_consent=has_consent,
         driver=SpotifyReplayDriver(client, device_name="Web Player (Chrome)"),
         track_duration_s=kw.pop("track_duration_s", lambda t: 0.05),
-        capture=_Capture(),
+        capture=capture or _Capture(),
         store=store,
         embedding_model=InMemoryEmbeddingModel(vector=np.array([0.1], dtype=np.float32)),
         classifier=InMemoryClassifier(result=ClassifierResult(tags={"g": 0.9})),
@@ -132,7 +144,7 @@ def _journal(store: UserStore) -> list[dict]:
 def test_driver_plays_the_spotify_uri_after_checking_the_account_is_free():
     client = _Client()
     SpotifyReplayDriver(client, device_name="Web Player (Chrome)").play(_t("abc"))
-    assert client.calls == [("busy?",), ("play", "spotify:abc")]
+    assert client.calls == [("busy?", "dev-1"), ("play", "spotify:abc")]
 
 
 def test_driver_does_not_play_on_a_busy_account():
@@ -195,10 +207,6 @@ def test_an_unreadable_consent_stops_the_run():
     assert consent_gated(broken, lambda: "continue")() == "stop"
 
 
-def test_the_scope_is_exactly_replay_capture():
-    assert REPLAY_CAPTURE_SCOPE == "replay-capture"
-
-
 # --- the run ------------------------------------------------------------- #
 
 
@@ -235,11 +243,37 @@ def test_missing_consent_at_start_plays_nothing_and_never_asks_spotify(tmp_path)
     store = UserStore(root=tmp_path)
     client = _Client()
 
+    fetched: list[bool] = []
     with pytest.raises(ConsentMissingError):
-        _, fetched = _run(store, [_t("abc")], client=client, has_consent=lambda: False)
+        _run(store, [_t("abc")], client=client, has_consent=lambda: False, fetched=fetched)
 
+    assert fetched == []
     assert client.calls == []
     assert _journal(store) == []
+
+
+def test_revoking_consent_during_a_capture_stops_it_at_the_next_read(tmp_path):
+    store = UserStore(root=tmp_path)
+    state = SimpleNamespace(granted=True)
+
+    class _RevokingCapture(_Capture):
+        def read(self, duration_s: float) -> AudioFrame:
+            state.granted = False  # the owner revokes while the track plays
+            # A frame shorter than the window, so the capture reads again.
+            return AudioFrame(samples=_tone(80), sample_rate=16000)
+
+    client = _Client()
+    results, _ = _run(
+        store,
+        [_t("abc"), _t("def")],
+        client=client,
+        has_consent=lambda: state.granted,
+        capture=_RevokingCapture(),
+    )
+
+    assert client.plays() == ["spotify:abc"]
+    assert [r.outcome for r in results] == ["stopped"]
+    assert not store.has_audio_analysis("spotify:abc")
 
 
 def test_revoking_consent_mid_run_stops_it(tmp_path):
@@ -282,6 +316,52 @@ def test_a_404_track_is_requeued_as_play_failed_once(tmp_path):
     assert client.calls.count(("resolve", "Web Player (Chrome)")) == 2
 
 
+def test_a_busy_account_is_requeued_once(tmp_path):
+    store = UserStore(root=tmp_path)
+    client = _Client(busy=True)
+
+    results, _ = _run(store, [_t("abc")], client=client)
+
+    assert [r.outcome for r in results] == ["play_failed", "play_failed"]
+    requeued = [e for e in _journal(store) if e["outcome"] == "requeued"]
+    assert [e["track_id"] for e in requeued] == ["spotify:abc"]
+
+
+def test_a_403_is_not_requeued(tmp_path):
+    store = UserStore(root=tmp_path)
+    client = _Client(reject={"spotify:abc": 403})
+
+    results, _ = _run(store, [_t("abc"), _t("def")], client=client)
+
+    assert [(r.track_id, r.outcome) for r in results] == [
+        ("spotify:abc", "play_failed"),
+        ("spotify:def", "ok"),
+    ]
+    assert [e for e in _journal(store) if e["outcome"] == "requeued"] == []
+
+
+def test_tracks_without_a_spotify_id_are_journaled_and_never_played(tmp_path):
+    store = UserStore(root=tmp_path)
+    client = _Client()
+    # Three id-less tracks in a row would otherwise trip the failure streak.
+    queue = [_t(None, "x"), _t(None, "y"), _t(None, "z"), _t("abc")]
+
+    results, _ = _run(store, queue, client=client)
+
+    assert [r.outcome for r in results] == ["ok"]
+    assert client.plays() == ["spotify:abc"]
+    skipped = [e for e in _journal(store) if e["reason"] == "missing_spotify_id"]
+    assert len(skipped) == 3
+    assert {e["outcome"] for e in skipped} == {"play_failed"}
+
+
+def test_a_404_whose_re_resolve_errors_keeps_the_404_reason():
+    client = _Client(reject={"spotify:abc": 404})
+    client.resolve_error = ConnectionError("devices endpoint down")
+    with pytest.raises(TrackSkipped, match="http_404; device re-resolve failed"):
+        SpotifyReplayDriver(client, device_name="Web Player (Chrome)").play(_t("abc"))
+
+
 def test_a_duration_lookup_failure_falls_back_to_the_full_window(tmp_path):
     store = UserStore(root=tmp_path)
 
@@ -315,6 +395,12 @@ def test_browser_root_pid_is_matched_case_insensitively():
     procs = [_proc(10, "Chrome.EXE", 4)]
     assert find_browser_root_pid("chrome.exe", procs, parent_name=lambda pid: "explorer.exe") == 10
     assert find_browser_root_pid("CHROME.exe", procs, parent_name=lambda pid: "explorer.exe") == 10
+
+
+def test_two_browser_roots_raise_naming_both():
+    procs = [_proc(10, "chrome.exe", 4), _proc(11, "chrome.exe", 5)]
+    with pytest.raises(LookupError, match=r"10.*11"):
+        find_browser_root_pid("chrome.exe", procs, parent_name=lambda pid: "explorer.exe")
 
 
 def test_no_running_browser_raises():

@@ -7,7 +7,8 @@ Pieces the ``replay-capture-spotify`` command wires together:
   SpotifyPlaybackClient`. Before every play it checks that the account is
   not busy; a 404 from the player re-resolves the device. Every refused play
   is a :class:`~music_intel_mcp.automated_playback.TrackSkipped`, which the
-  capture journals as ``play_failed`` and the queue requeues once.
+  capture journals as ``play_failed``; the queue requeues it once only when
+  :func:`is_retryable_play_failure` (a stale-device 404, a busy account).
 - :func:`consent_gated` -- the run-control source: ``stop`` once the
   ``replay-capture`` consent is gone or unreadable, else the guards' signal
   (#280). Run control polls it before every track and every capture read.
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from .automated_playback import DeviceNotFoundError, SpotifyPlayRejected, TrackSkipped
@@ -32,11 +34,13 @@ from .models import TrackRef
 from .replay_capture import (
     DEFAULT_REPLAY_WINDOW_S,
     ReplayCaptureOutcome,
+    _journal,
     process_replay_queue,
     replay_journal_path,
     replay_ledger_path,
 )
 from .replay_control import ControlSignal
+from .shared_store import canonical_track_id
 
 logger = logging.getLogger(__name__)
 
@@ -59,10 +63,24 @@ class AccountMismatchError(RuntimeError):
         self.actual = actual
 
 
+MISSING_SPOTIFY_ID = "missing_spotify_id"
+_RETRYABLE_PREFIXES = ("http_404", "account_busy")
+
+
+def is_retryable_play_failure(reason: str | None) -> bool:
+    """A refused play worth one more try: a 404 from a stale device (the
+    driver has re-resolved it) or a busy account. A 403, a missing id or any
+    other refusal will fail the same way again."""
+    return reason is not None and reason.startswith(_RETRYABLE_PREFIXES)
+
+
 class PlaybackClient(Protocol):
     """The slice of ``SpotifyPlaybackClient`` the driver uses."""
 
-    def account_is_busy(self) -> bool: ...
+    @property
+    def device_id(self) -> str | None: ...
+
+    def account_is_busy(self, *, ignore_device_id: str | None = None) -> bool: ...
 
     def play(self, track_id: str) -> None: ...
 
@@ -81,8 +99,10 @@ class SpotifyReplayDriver:
 
     def play(self, track: TrackRef) -> None:
         if track.spotify_id is None:
-            raise TrackSkipped("missing_spotify_id")
-        if self._client.account_is_busy():
+            raise TrackSkipped(MISSING_SPOTIFY_ID)
+        # Our own device still playing (a lagging or failed pause of the last
+        # track) is not someone else using the account.
+        if self._client.account_is_busy(ignore_device_id=self._client.device_id):
             raise TrackSkipped("account_busy")
         try:
             self._client.play(f"spotify:{track.spotify_id}")
@@ -95,6 +115,8 @@ class SpotifyReplayDriver:
                     self._client.resolve_device_id(self._device_name)
                 except DeviceNotFoundError:
                     reason += f"; device '{self._device_name}' not found on re-resolve"
+                except Exception as resolve_exc:  # keep the 404 the run acts on
+                    reason += f"; device re-resolve failed: {type(resolve_exc).__name__}"
             raise TrackSkipped(reason) from exc
 
     def pause(self) -> None:
@@ -162,16 +184,37 @@ def run_spotify_replay(
             return DEFAULT_REPLAY_WINDOW_S
 
     store = kwargs.pop("store")
+    journal_path = replay_journal_path(store)
+    now = kwargs.get("now") or (lambda: datetime.now(UTC))
+    # A track with no Spotify id can never play: journal it once and keep it
+    # out of the loop, where a run of them would trip the failure streak.
+    playable = []
+    for track in queue:
+        if track.spotify_id is None:
+            ts = now()
+            _journal(
+                journal_path,
+                track_id=canonical_track_id(track),
+                outcome="play_failed",
+                started_at=ts,
+                ended_at=ts,
+                reason=MISSING_SPOTIFY_ID,
+            )
+        else:
+            playable.append(track)
+    queue[:] = playable
+
     return process_replay_queue(
         queue=queue,
         track_duration_s=duration,
         driver=driver,
         store=store,
-        journal_path=replay_journal_path(store),
+        journal_path=journal_path,
         account=account,
         ledger_path=replay_ledger_path(store),
         capture_route="per_app_output",
         control_source=consent_gated(has_consent, guards),
+        retryable_play_failure=is_retryable_play_failure,
         **kwargs,
     )
 
@@ -182,15 +225,25 @@ def find_browser_root_pid(
     *,
     parent_name: Callable[[int], str | None],
 ) -> int:
-    """The pid of the first ``exe_name`` process whose parent is not
+    """The pid of the one ``exe_name`` process whose parent is not
     ``exe_name`` itself -- the browser's root. ``processes`` yields objects
     with ``info = {"pid", "name", "ppid"}`` (``psutil.process_iter``);
-    ``parent_name`` maps a pid to its process name, ``None`` when gone."""
+    ``parent_name`` maps a pid to its process name, ``None`` when gone.
+
+    Raises :class:`LookupError` when there is none, or when there are several
+    (two browser instances or profiles): capturing the wrong one would record
+    silence, so the caller must pick one with ``--browser-pid``."""
     wanted = exe_name.lower()
+    roots = []
     for proc in processes:
         if (proc.info.get("name") or "").lower() != wanted:
             continue
         parent = parent_name(proc.info["ppid"])
         if (parent or "").lower() != wanted:
-            return proc.info["pid"]
-    raise LookupError(f"no running {exe_name} process found")
+            roots.append(proc.info["pid"])
+    if not roots:
+        raise LookupError(f"no running {exe_name} process found")
+    if len(roots) > 1:
+        pids = ", ".join(str(p) for p in roots)
+        raise LookupError(f"several {exe_name} roots ({pids}); pass --browser-pid")
+    return roots[0]

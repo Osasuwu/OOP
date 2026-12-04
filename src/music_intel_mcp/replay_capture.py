@@ -302,7 +302,7 @@ RUN_TRACK_ID = "__run__"
 RunStopReason = Literal["silent_streak", "failure_streak", "control_stop", "queue_empty"]
 
 _FAILURE_OUTCOMES = frozenset({"play_failed", "sample_rate_mismatch", "error", "short"})
-_REQUEUED_OUTCOMES = frozenset({"silent", "short", "error", "play_failed"})
+_REQUEUED_OUTCOMES = frozenset({"silent", "short", "error"})
 
 
 def _require_account(ledger_path: Path | None, account: str | None) -> None:
@@ -589,14 +589,17 @@ def process_replay_queue(
     pause_poll_s: float = DEFAULT_PAUSE_POLL_S,
     sleep: Callable[[float], None] = time.sleep,
     notifier: Notifier | None = None,
+    retryable_play_failure: Callable[[str | None], bool] | None = None,
     **run_kwargs,
 ) -> list[ReplayCaptureOutcome]:
     """Drive ``queue`` (mutable, drained in place -- mirrors the CLI's
     existing ``_cmd_automated_playback`` requeue-via-append idiom) through
-    :func:`run_replay_capture`, re-queuing a ``silent``/``short``/``error``/
-    ``play_failed`` track up to ``requeue_limit`` times (AC3; ``error`` spends
-    a requeue, Пётр 16.11; ``play_failed`` since #281, so a 404 from a stale
-    device gets one more try after the driver re-resolves it). A ``yielded``
+    :func:`run_replay_capture`, re-queuing a ``silent``/``short``/``error``
+    track up to ``requeue_limit`` times (AC3; ``error`` spends a requeue,
+    Пётр 16.11). A ``play_failed`` track is requeued the same way only when
+    ``retryable_play_failure`` says its reason is transient (#281: the
+    Spotify driver's stale-device 404 and busy account); without it, never.
+    A ``yielded``
     track goes to the back of the queue and journals ``requeued`` (reason
     ``yielded``) without spending its requeue (#276); a ``stopped`` one is not requeued.
 
@@ -697,7 +700,11 @@ def process_replay_queue(
 
             if outcome.outcome == "yielded":
                 _requeued(track, outcome.track_id, "yielded")
-            elif outcome.outcome in _REQUEUED_OUTCOMES:
+            elif outcome.outcome in _REQUEUED_OUTCOMES or (
+                outcome.outcome == "play_failed"
+                and retryable_play_failure is not None
+                and retryable_play_failure(outcome.reason)
+            ):
                 n = requeue_counts.get(outcome.track_id, 0)
                 if n < requeue_limit:
                     requeue_counts[outcome.track_id] = n + 1
