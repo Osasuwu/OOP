@@ -91,9 +91,11 @@ from .replay_control import (
     SILENT_STREAK_LIMIT,
     ControlSignal,
     KeepAwake,
+    Notifier,
     NullKeepAwake,
     RunControl,
 )
+from .replay_guards import notify_safely
 from .shared_store import canonical_track_id
 from .store import UserStore
 from .window_probe import (
@@ -586,6 +588,7 @@ def process_replay_queue(
     keep_awake: KeepAwake | None = None,
     pause_poll_s: float = DEFAULT_PAUSE_POLL_S,
     sleep: Callable[[float], None] = time.sleep,
+    notifier: Notifier | None = None,
     **run_kwargs,
 ) -> list[ReplayCaptureOutcome]:
     """Drive ``queue`` (mutable, drained in place -- mirrors the CLI's
@@ -606,7 +609,9 @@ def process_replay_queue(
     released at run end whatever happens. With ``journal_path`` set, the run
     ends with one journal line, ``track_id`` :data:`RUN_TRACK_ID`, outcome
     ``run_stopped`` and a :data:`RunStopReason` -- not written when an
-    exception (``KeyboardInterrupt``) propagates.
+    exception (``KeyboardInterrupt``) propagates. The same stop shows one
+    local notification through ``notifier`` (#280); a failing notifier is
+    logged and never loses the journal line.
 
     When ``ledger_path`` is given, each play attempt appends one window to the
     replay ledger (#276; appended, never overwritten, so windows survive
@@ -711,6 +716,11 @@ def process_replay_queue(
             started_at=run_started_at,
             ended_at=now(),
             reason=stop_reason,
+        )
+        notify_safely(
+            notifier,
+            "Replay run ended",
+            f"reason: {stop_reason}; {len(results)} attempt(s)",
         )
     finally:
         _release_keep_awake(keep_awake)
