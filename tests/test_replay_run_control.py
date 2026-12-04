@@ -609,8 +609,9 @@ def test_a_failing_notifier_does_not_lose_the_stop_line(tmp_path):
         [_t("loud")],
         capture=(c := _Capture()),
         driver=_Driver(c),
-        notifier=_Notifier(error=True),
+        notifier=(notifier := _Notifier(error=True)),
     )
+    assert len(notifier.shown) == 1
     assert _stop_line(store)["reason"] == "queue_empty"
 
 
@@ -626,8 +627,10 @@ def test_a_failed_audibility_check_mid_capture_yields_and_requeues(tmp_path):
     store = UserStore(tmp_path)
     audible = EndpointView(muted=False, sessions=(AudioSessionView("chrome", True, False),))
     silent = EndpointView(muted=False, sessions=())
-    # start passes, first read audible, then quiet for good
-    views = [silent, audible] + [silent] * 200
+    muted = EndpointView(muted=True, sessions=())
+    # start passes, first read audible; the participant then mutes the
+    # endpoint (a session gone quiet alone does not clear the failure)
+    views = [silent, audible] + [muted] * 200
 
     class _NoYield:
         def should_pause(self) -> bool:

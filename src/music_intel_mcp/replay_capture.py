@@ -719,7 +719,7 @@ def process_replay_queue(
         )
         notify_safely(
             notifier,
-            "Replay run stopped",
+            "Replay run ended",
             f"reason: {stop_reason}; {len(results)} attempt(s)",
         )
     finally:

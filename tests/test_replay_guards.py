@@ -77,6 +77,38 @@ def test_one_unmuted_active_browser_session_among_muted_ones_fails():
     assert not _check(_endpoint(_session(muted=True), _session())).run().passed
 
 
+class _Views:
+    def __init__(self, *views: EndpointView) -> None:
+        self.views = list(views)
+
+    def __call__(self) -> EndpointView:
+        return self.views.pop(0)
+
+
+def test_a_session_gone_quiet_after_a_failure_does_not_clear_it():
+    # Review finding on #280: run control pauses the driver on a failure, the
+    # browser session then goes inactive, and "no active session" would pass
+    # and resume audible replay -- a leak every pause/resume cycle.
+    views = _Views(_endpoint(_session()), _endpoint(_session(active=False)))
+    check = AudibilityCheck(views, browser_stem=BROWSER)
+    assert not check.run().passed
+    result = check.run()
+    assert not result.passed
+    assert "fix the route" in result.reason
+
+
+@pytest.mark.parametrize(
+    "fixed",
+    [_endpoint(_session(active=False), muted=True), _endpoint(_session(muted=True))],
+    ids=["endpoint muted", "session muted"],
+)
+def test_a_mute_clears_a_failure(fixed):
+    views = _Views(_endpoint(_session()), fixed)
+    check = AudibilityCheck(views, browser_stem=BROWSER)
+    assert not check.run().passed
+    assert check.run().passed
+
+
 def test_read_error_counts_as_unmuted():
     result = _check(OSError("COM gone")).run()
     assert not result.passed
@@ -170,6 +202,17 @@ def test_smtc_read_error_does_not_pause():
 
     y = SmtcYield(boom, lambda: {}, browser_stem=BROWSER, clock=_Clock())
     assert not y.should_pause()
+
+
+def test_a_persistent_read_error_logs_once_not_every_poll(caplog):
+    def boom():
+        raise OSError("smtc down")
+
+    y = SmtcYield(boom, lambda: {}, browser_stem=BROWSER, clock=_Clock())
+    with caplog.at_level("WARNING"):
+        for _ in range(5):
+            y.should_pause()
+    assert len([r for r in caplog.records if "smtc down" in r.getMessage()]) == 1
 
 
 # --- the control source -----------------------------------------------------

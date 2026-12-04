@@ -12,7 +12,11 @@ holds and ``continue`` otherwise; it never answers ``stop``.
   endpoint is muted, or every active session of the replay browser on it is
   muted, or the replay browser has no active session on it. A session left
   inactive on the default endpoint after per-app rerouting renders nothing and
-  counts as no session. A read error counts as unmuted, so it fails.
+  counts as no session. A read error counts as unmuted, so it fails. Once it
+  has failed, "no active session" no longer passes: the pause that followed
+  silenced the browser, so only a mute (endpoint or browser session) clears
+  the failure, and the run otherwise waits. Sessions are matched by exe stem,
+  so the replay browser must not be one the participant listens in.
 * **SMTC yield** (:class:`SmtcYield`) — replay steps aside when the
   participant listens. A non-replay SMTC session that is ``PLAYING`` *and*
   rendering audio (an active Core Audio session of that app above
@@ -102,19 +106,38 @@ class AudibilityCheck:
     ) -> None:
         self._read = read_default_endpoint
         self._stem = browser_stem.lower()
+        self._failed = False
 
     def run(self) -> GuardResult:
+        result = self._check()
+        self._failed = not result.passed
+        return result
+
+    def _check(self) -> GuardResult:
         try:
             view = self._read()
         except Exception as exc:  # noqa: BLE001 -- a read error counts as unmuted
             return GuardResult(False, f"read error counts as unmuted: {exc}")
         if view.muted:
             return GuardResult(True, "default endpoint muted")
-        live = [s for s in view.sessions if s.active and s.stem.lower() == self._stem]
+        browser = [s for s in view.sessions if s.stem.lower() == self._stem]
+        live = [s for s in browser if s.active]
+        if live and all(s.muted for s in live):
+            return GuardResult(True, f"{self._stem} session muted on the default endpoint")
+        if not live and self._failed:
+            # The pause that followed the failure silenced the browser, so
+            # "no active session" proves nothing about the route; resuming on
+            # it would leak audible replay every cycle (#280 review). Only a
+            # mute clears a failure; otherwise the run waits.
+            if browser and all(s.muted for s in browser):
+                return GuardResult(True, f"{self._stem} session muted on the default endpoint")
+            return GuardResult(
+                False,
+                f"{self._stem} was audible on the default endpoint; still paused -- fix the "
+                "route (or mute) to resume",
+            )
         if not live:
             return GuardResult(True, f"no active {self._stem} session on the default endpoint")
-        if all(s.muted for s in live):
-            return GuardResult(True, f"{self._stem} session muted on the default endpoint")
         return GuardResult(False, f"{self._stem} plays unmuted on the default endpoint")
 
 
@@ -134,6 +157,7 @@ class SmtcYield:
         self._quiet_resume_s = quiet_resume_s
         self._clock = clock
         self._last_listening: float | None = None
+        self._read_failing = False
         self.listening_app: str | None = None
 
     def _listening(self) -> str | None:
@@ -146,9 +170,12 @@ class SmtcYield:
             if not playing:
                 return None
             peaks = {k.lower(): v for k, v in self._read_peaks().items()}
-        except Exception:  # noqa: BLE001 -- a failed read must not stall the run
-            logger.exception("SMTC/peak read failed; treated as nobody listening")
+        except Exception as exc:  # noqa: BLE001 -- a failed read must not stall the run
+            if not self._read_failing:  # log the change, not every poll
+                logger.warning("SMTC/peak read failed (%s); treated as nobody listening", exc)
+            self._read_failing = True
             return None
+        self._read_failing = False
         for app_id in playing:
             stem = _app_stem(app_id)
             if stem not in peaks or peaks[stem] > PEAK_RENDERING:
