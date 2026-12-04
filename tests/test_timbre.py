@@ -297,6 +297,16 @@ def test_timbre_root_coverage_pass_is_its_cluster_share_against_the_root_floor()
     assert len(_floor_caveats(roots["Rock"], "coverage")) == 1
 
 
+# Passing both floors is not full validation: the evidence-count floor and
+# temporal stability are never applied to timbre, and every root says so.
+def test_every_timbre_root_names_the_validator_gates_it_skips():
+    roots = derive_timbre_roots(_six_and_three(), min_cluster_size=3)
+
+    for root in roots:
+        skipped = [c for c in root.caveats if "evidence-count" in c and "temporal" in c]
+        assert len(skipped) == 1
+
+
 # The floor is read from the validation params, not hardcoded: lowering it
 # below 3/9 lets the small cluster pass too.
 def test_timbre_root_coverage_pass_reads_the_given_root_floor():

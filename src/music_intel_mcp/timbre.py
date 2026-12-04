@@ -311,11 +311,17 @@ def _build_timbre_root(
     root_floor = floors.coverage_floors["root"]
     coverage_pass = share >= root_floor
     confidence_pass = cluster.confidence >= floors.confidence_floor
-    caveats = ["proxy / preliminary: one embedding space only, not a full root model (#264)"]
+    caveats = [
+        "proxy / preliminary: one embedding space only, not a full root model (#264)",
+        "partly validated: only the coverage and confidence floors are checked; no "
+        "timbre Validator runs, so the evidence-count floor and temporal stability "
+        "are not applied (#162, #269)",
+    ]
     if not coverage_pass:
         caveats.append(
-            f"below the coverage floor: this sound holds {share:.0%} of the clustered "
-            f"tracks, under the {root_floor:.0%} a root needs (#269)"
+            f"below the coverage floor: this sound holds {cluster.cluster_size} of the "
+            f"{n_clustered} tracks clustered (noise points included), a share of "
+            f"{share:.3f}, under the root floor {root_floor} (#269)"
         )
     if not confidence_pass:
         caveats.append(
