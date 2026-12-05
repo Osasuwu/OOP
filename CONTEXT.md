@@ -86,6 +86,12 @@ gets its own `docs/domain/` file and a line here; new terms go straight into the
 - **Capture route** — where the replay browser's audio is sent so replay stays inaudible: an unused output endpoint, the muted default endpoint, or a virtual cable. Stored in every replay-captured record (#262), because the route can change the captured level.
 - **Audibility check** — the replay guard that pauses a run while the replay browser could be heard: it passes only when the default render endpoint is muted, or the browser has no active unmuted session on it (#280; `docs/domain/multi-user-pilot.md`).
 - **SMTC yield** — the replay guard that pauses replay while the participant listens to something else: a non-replay media session that is `PLAYING` and rendering audio. Replay resumes 30 s after the last such poll (#280).
+- **Section probe** — the measurement that decides the replay capture window (grill 2026-12-05, #312). It runs in two stages:
+  - **Offline.** It decodes about 2,000 of the owner's tracks from YouTube, found by artist and title.
+  - **Live.** It captures about 120 of them, owner-picked controls included, as full tracks on the replay route.
+
+  It keeps patch embeddings in several gain modes, never audio, under `<data_root>/section_probe/`. Every window variant is computed from them and judged against the full-track mean by a rule fixed before the data. The live pairs then answer two questions: does the offline choice transfer to the live route, and is YouTube close enough to replay to fill the pool (**route equivalence**)? See `docs/domain/multi-user-pilot.md`.
+- **Track heterogeneity** — what a capture window can miss and a full-track mean blurs: the owner's "progression", anything visible only on pieces of a track and not in its mean (a genre turn, fusion). A track is heterogeneous when the largest distance between its ~20 s segment means passes two tests. It must exceed the 95th percentile of the same distance over 2,000 permutations of ~10 s blocks of its patches (Benjamini–Hochberg across tracks, q = 0.05). Permuting blocks keeps the similarity of neighbouring patches that every track has; shuffling single patches would break it and flag almost everything. It must also exceed the median 10-nearest-neighbour radius between tracks, so a track counts as heterogeneous only when its pieces differ as much as different tracks do.
 
 *(More terms added as they resolve.)*
 
