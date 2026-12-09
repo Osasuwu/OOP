@@ -3,8 +3,7 @@
 Pull-only. Read it before you add, change or delete a test, and before you review one;
 `AGENTS.md` → *Test rules* points here. It is the repo's own copy of the rule, so a run
 with no user-level layer (an unattended worker) has the whole of it. Copied from Osasuwu/jarvis
-`docs/reference/test-quality.md`, written from the test audit in Osasuwu/jarvis#1942–#1945
-(music-intel-mcp#227 was one of the audited repos): every rule below has a defect class behind
+`docs/reference/test-quality.md`, written from the test audit in Osasuwu/jarvis#1942–#1945: every rule below has a defect class behind
 it that reached a default branch through a green CI and a review.
 
 One question decides every case: **would this test go red if the behaviour it is named after
@@ -42,7 +41,7 @@ broke?** A test that stays green in that case is worse than no test — it is co
 - **The expected value is independent of the code under test.** A literal you worked out, not
   a constant imported from the module, and not the production code's steps written out again
   inside the test file. For a workflow, SQL policy or shell script: execute or parse the real
-  artifact. A Python re-creation of it tests the re-creation (see *Open exception* below).
+  artifact. A Python re-creation of it tests the re-creation.
   The one case where both sides come from production is parity between two artifacts that
   must agree (a script and its twin, a default and the example file that documents it).
 - **Which members to check goes the other way: take it from production.** When a test walks a
@@ -94,7 +93,7 @@ Every test you add or change gets one, whatever the size of the PR.
 3. Never mutate the test, or a copy of the logic that lives in the test file.
 4. A probe that stays green is a finding: fix the test or delete it, do not push it.
    A test with no probe to run gets a line saying so, never an invented one:
-   `no probe — <test>: <what it cannot catch>` for a mirror (*Open exception* below);
+   `no probe — <test>: <what it cannot catch>` for a mirror;
    `not probed — <why>` where the run may not edit the artifact (the unattended worker
    never edits `.github/workflows/**` or a protected file, not even to probe), the test is
    skipped on this platform. That probe falls to whoever
@@ -106,9 +105,8 @@ Every test you add or change gets one, whatever the size of the PR.
 6. Run the tests you touched with `pytest -rs`: none may be reported skipped, except a skip
    whose condition is false in the CI job — name it. A skip on a dependency the CI job does
    not install is not done: make the job install it or take the skip out. An unattended run
-   that can do neither escalates instead of pushing the test. The dispatch worker's job
-   installs the `pytest` CI job's environment before the worker starts, so pytest failing
-   to start in an unattended run is a blocker to escalate, not a `not probed` line.
+   that can do neither escalates instead of pushing the test.
+   A pytest that fails to start in an unattended run is a blocker to escalate, not a `not probed` line.
 
 If your diff tightens a limit, changes a default, adds an early exit, edits a fixture or moves
 logic: grep `tests/` for the changed symbol, the limit's name, the fixture's name and the
@@ -144,15 +142,6 @@ all, say so in the PR.
 
 A pass count is not evidence and is not asked for.
 
-## Open exception: `tests/ci/` mirrors
-
-[`ci-guard-meta-tests.md`](ci-guard-meta-tests.md) asks each workflow guard's meta-test to
-"reimplement the guard's decision rule in Python" — which *The oracle* above rules out, because
-the workflow can then change with the mirror still green. Whether that convention stays is
-undecided ([#1944](https://github.com/Osasuwu/jarvis/issues/1944)). Until it is: parse the real
-workflow and assert on its nodes wherever that expresses the claim; where a test has to mirror
-logic, state in the PR what it cannot catch (the `no probe` line), and do not offer a mutation
-of the mirror as the probe.
 
 ## What this file cannot do
 
